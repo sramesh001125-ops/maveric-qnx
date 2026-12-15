@@ -10,13 +10,13 @@ nothing is deployed automatically.
 - QNX version: **QNX SDP 8.0** (QNX Everywhere non-commercial licence); guest image reports `QNX 8.0.0 x86_64`
 - Target: **QEMU virtual machine, x86_64**, built with `mkqnximage --type=qemu --arch=x86_64`
 - Toolchain: **qcc, variant `gcc_ntox86_64`** (`qcc -Vgcc_ntox86_64 -O2 -o deadline_demo deadline_demo.c`)
-- QNX features used: SCHED_FIFO real-time scheduling, priority-inheritance mutexes (`PTHREAD_PRIO_INHERIT`),
+- QNX features used: SCHED_FIFO real-time scheduling, priority-inheritance mutexes (`PTHREAD_PRIO_INHERIT`), QNX pulses (`MsgSendPulse`/`MsgReceive`) for a lock-free logger hand-off (candidate 4),
   `clock_nanosleep` on `CLOCK_MONOTONIC`, QNX ssh for host-to-target control
 
 ## What is in the repo
 | File | Role |
 |---|---|
-| `deadline_demo.c` | Target: 50 Hz control loop with a seeded 20 ms deadline bug and 3 candidate fixes |
+| `deadline_demo.c` | Target: 50 Hz control loop with a seeded 20 ms deadline bug and 4 candidate fixes |
 | `tournament.py` | Runs every candidate N times on the QNX guest; records raw evidence |
 | `qnx_adapter.py` | Drives the QNX QEMU guest over ssh |
 | `ledger.py` | Hash-chained SQLite evidence ledger, tamper-evident |

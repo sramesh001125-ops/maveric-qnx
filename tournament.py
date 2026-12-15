@@ -3,7 +3,7 @@ record raw evidence in the ledger. Target: QNX 8.0 guest (default) or local Linu
 (MAVERIC_TARGET=linux). Acceptance is decided later by the independent reviewer."""
 import os, sys, json, subprocess
 from ledger import Ledger
-SEEDS, REPEATS, CYCLES, VARIANTS = [42, 7], 2, 200, [0, 1, 2, 3]
+SEEDS, REPEATS, CYCLES, VARIANTS = [42, 7], 2, 200, [0, 1, 2, 3, 4]
 def get_runner():
     if os.environ.get("MAVERIC_TARGET") == "linux":
         def run(v, s, c):

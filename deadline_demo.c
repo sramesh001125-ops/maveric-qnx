@@ -5,6 +5,8 @@
  *   variant 1 = FIX A  (priority-inheritance mutex)
  *   variant 2 = FIX B  (logger works on a copy; short critical section)
  *   variant 3 = FIX C  (lock-free snapshot, no mutex in control loop)
+ *   variant 4 = FIX D  (QNX only: logger fed by non-blocking QNX pulses, no lock shared;
+ *                       on non-QNX hosts this behaves like variant 3)
  * Output: one JSON line per cycle: {"cycle":N,"latency_us":X,"miss":0|1}
  */
 #define _GNU_SOURCE
@@ -15,6 +17,9 @@
 #include <stdint.h>
 #include <string.h>
 #include <time.h>
+#ifdef __QNX__
+#include <sys/neutrino.h>
+#endif
 
 #define PERIOD_NS   20000000LL   /* 20 ms period = deadline */
 #define CTRL_WORK_US 4000        /* normal control work */
@@ -40,12 +45,31 @@ static void *logger(void *a){
   while(running){
     struct timespec ts={0,7000000}; nanosleep(&ts,NULL);
     int64_t hold = 2000 + (int64_t)(rng(&s)%26000);   /* 2..28 ms of "flash write" */
-    if(variant==3){ busy_us(hold); continue; }        /* works on private copy */
+    if(variant>=3){ busy_us(hold); continue; }        /* works on private copy */
     if(variant==2){ pthread_mutex_lock(&lock); uint64_t c=shared_state; pthread_mutex_unlock(&lock); (void)c; busy_us(hold); continue; }
     pthread_mutex_lock(&lock); busy_us(hold); shared_state++; pthread_mutex_unlock(&lock);
   }
   return NULL;
 }
+
+#ifdef __QNX__
+/* Variant 4: QNX message passing. The control loop sends a non-blocking pulse
+ * (MsgSendPulse never blocks the sender); this logger receives it with MsgReceive
+ * and does the slow work at its own low priority. No lock is shared. */
+static int chid = -1, coid = -1;
+static void *logger_msg(void *a){
+  (void)a; try_rt(5);
+  uint64_t s = seed*2654435761u+1;
+  struct _pulse pl;
+  while(running){
+    int rc = MsgReceive(chid, &pl, sizeof(pl), NULL);
+    if(rc != 0 || !running) continue;                 /* only pulses (rcvid 0) are used */
+    int64_t hold = 2000 + (int64_t)(rng(&s)%26000);   /* same 2..28 ms of "flash write" */
+    busy_us(hold);
+  }
+  return NULL;
+}
+#endif
 
 /* Medium-priority noise thread: makes priority inversion visible. */
 static void *noise(void *a){ (void)a; try_rt(30); uint64_t s=seed^0x9e3779b97f4a7c15ULL; while(running){ busy_us(1000+rng(&s)%3000); struct timespec ts={0,3000000}; nanosleep(&ts,NULL);} return NULL; }
@@ -57,7 +81,17 @@ int main(int argc,char**argv){
   pthread_mutexattr_t at; pthread_mutexattr_init(&at);
   if(variant==1) pthread_mutexattr_setprotocol(&at, PTHREAD_PRIO_INHERIT);
   pthread_mutex_init(&lock,&at);
-  pthread_t lt,nt; pthread_create(&lt,NULL,logger,NULL); pthread_create(&nt,NULL,noise,NULL);
+  pthread_t lt,nt;
+#ifdef __QNX__
+  if(variant==4){
+    chid = ChannelCreate(0);
+    coid = ConnectAttach(0, 0, chid, _NTO_SIDE_CHANNEL, 0);
+    if(chid<0 || coid<0){ fprintf(stderr,"channel setup failed\n"); return 1; }
+    pthread_create(&lt,NULL,logger_msg,NULL);
+  } else
+#endif
+  pthread_create(&lt,NULL,logger,NULL);
+  pthread_create(&nt,NULL,noise,NULL);
   try_rt(50);
   int64_t next = now_ns()+PERIOD_NS;
   for(uint64_t i=0;i<cycles;i++){
@@ -66,11 +100,18 @@ int main(int argc,char**argv){
     int64_t start=now_ns();
     busy_us(CTRL_WORK_US);
     if(variant==0||variant==1||variant==2){ pthread_mutex_lock(&lock); shared_state++; pthread_mutex_unlock(&lock); }
+#ifdef __QNX__
+    if(variant==4) MsgSendPulse(coid, 5, _PULSE_CODE_MINAVAIL, 0);  /* non-blocking, low priority */
+#endif
     int64_t lat=(now_ns()-start)/1000;
     int miss = lat > 16000;  /* work+wait must finish inside 20ms window with margin */
     printf("{\"cycle\":%llu,\"latency_us\":%lld,\"miss\":%d}\n",(unsigned long long)i,(long long)lat,miss);
     next += PERIOD_NS;
   }
-  running=0; pthread_join(lt,NULL); pthread_join(nt,NULL);
+  running=0;
+#ifdef __QNX__
+  if(variant==4) MsgSendPulse(coid, 5, _PULSE_CODE_MINAVAIL+1, 0);  /* wake the logger so it can exit */
+#endif
+  pthread_join(lt,NULL); pthread_join(nt,NULL);
   return 0;
 }
